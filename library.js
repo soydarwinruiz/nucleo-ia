@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),fsp=fs.promises,path=require('node:path'),crypto=require('node:crypto');
 const {MODELS}=require('./catalog');
-const {verifySelection}=require('./nucleo-ia');
+const {verifySelection,runtimeOptions}=require('./nucleo-ia');
 const ID=/^[a-zA-Z0-9_-]{1,80}$/;
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
 const canonical=s=>process.platform==='win32'?s.toLowerCase():s;
@@ -23,10 +23,10 @@ async function scanTree(dir,depth=4,max=1200){
  }await walk(dir,depth);return found;
 }
 class Library{
- constructor(root){this.root=root;this.file=path.join(root,'biblioteca-v1.json');this.data={version:1,engine:null,models:[],profiles:{default:''},downloadDir:path.join(root,'modelos')};}
+ constructor(root){this.root=root;this.file=path.join(root,'biblioteca-v1.json');this.data={version:1,engine:null,models:[],profiles:{default:''},runtime:runtimeOptions(),downloadDir:path.join(root,'modelos')};}
  async load(){
   await fsp.mkdir(this.root,{recursive:true,mode:0o700});try{const s=await fsp.lstat(this.file);if(!s.isFile()||s.isSymbolicLink()||s.size>2*1024**2)throw Error('Biblioteca no válida.');
-   const d=JSON.parse(await fsp.readFile(this.file,'utf8'));if(d.version!==1||!Array.isArray(d.models)||!d.profiles||typeof d.downloadDir!=='string')throw Error('Formato de biblioteca no compatible.');this.data=d;
+   const d=JSON.parse(await fsp.readFile(this.file,'utf8'));if(d.version!==1||!Array.isArray(d.models)||!d.profiles||typeof d.downloadDir!=='string')throw Error('Formato de biblioteca no compatible.');this.data=d;this.data.runtime=runtimeOptions(d.runtime);
    // Normalize labels from earlier versions, without changing stored file paths.
    for(const m of this.data.models)if(typeof m.origin==='string'&&m.origin.startsWith('Instalación existente de '))m.origin='Instalación local existente';
   }catch(e){if(e.code!=='ENOENT')throw e;}
@@ -40,7 +40,7 @@ class Library{
   const v=await modelFile(file),id='m-'+hash(canonical(v.file)).slice(0,24);
   const prior=this.data.models.find(m=>m.id===id);
   const known=MODELS.find(m=>m.file.toLowerCase()===path.basename(v.file).toLowerCase()&&m.size===v.size);
-  const model={...v,id,name:metadata.name||known?.name||prior?.name||path.basename(v.file),origin:metadata.origin||prior?.origin||'Referencia local',catalogId:metadata.catalogId||known?.id||prior?.catalogId||'',sha:metadata.sha||prior?.sha||'',managed:metadata.managed===true||prior?.managed===true};
+  const model={...v,id,name:metadata.name||known?.name||prior?.name||path.basename(v.file),origin:metadata.origin||prior?.origin||'Referencia local',catalogId:metadata.catalogId||known?.id||prior?.catalogId||'',sha:metadata.sha||prior?.sha||'',kind:metadata.kind||prior?.kind||'chat',projector:prior?.projector||null,runtime:prior?.runtime||null,managed:metadata.managed===true||prior?.managed===true};
   if(prior)Object.assign(prior,model);else this.data.models.push(model);
   if(!this.data.profiles.default)this.data.profiles.default=id;
   await this.save();return model;
@@ -72,7 +72,19 @@ class Library{
  async selection(app='default',id=''){
   const m=this.data.models.find(m=>m.id===(id||(Object.hasOwn(this.data.profiles,app)?this.data.profiles[app]:'')||this.data.profiles.default)),e=this.data.engine;
   if(!m||!e)throw Error('Selecciona un motor y un modelo en la biblioteca.');
-  const s={engine:e.file,model:m.file,engineSize:e.size,engineMtime:e.mtime,modelSize:m.size,modelMtime:m.mtime};await verifySelection(s);return s;
+  const s={engine:e.file,model:m.file,engineSize:e.size,engineMtime:e.mtime,modelSize:m.size,modelMtime:m.mtime,projector:m.projector?.file,projectorSize:m.projector?.size,projectorMtime:m.projector?.mtime,options:{...this.data.runtime,...m.runtime},mode:m.kind==='embedding'?'embedding':'chat'};await verifySelection(s);return s;
+ }
+ async setRuntime(options){this.data.runtime=runtimeOptions(options);await this.save();return this.data.runtime;}
+ async configureModel(id,kind,projector){
+  const m=this.data.models.find(x=>x.id===id);if(!m)throw Error('Modelo no registrado.');
+  if(!['chat','embedding','vision'].includes(kind))throw Error('Tipo de modelo inválido.');
+  let p=null;if(kind==='vision'){
+    if(!projector)throw Error('Selecciona el proyector GGUF compatible.');
+    const file=await fsp.realpath(projector),st=await fsp.stat(file);if(!file.toLowerCase().endsWith('.gguf')||!st.isFile()||st.size<1024||file===m.file)throw Error('Proyector inválido.');
+    const h=await fsp.open(file,'r');try{const b=Buffer.alloc(4);await h.read(b,0,4,0);if(b.toString()!=='GGUF')throw Error('Proyector inválido.');}finally{await h.close();}
+    p={file,size:st.size,mtime:st.mtimeMs};
+  }
+  m.kind=kind;m.projector=p;await this.save();return m;
  }
  async remove(id){const m=this.data.models.find(m=>m.id===id);if(!m)return false;
   this.data.models=this.data.models.filter(x=>x.id!==id);for(const [k,v] of Object.entries(this.data.profiles))if(v===id)this.data.profiles[k]='';

@@ -1,7 +1,7 @@
 {
   "name": "nucleo-ia",
   "productName": "Núcleo IA",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Motor y administrador de inteligencia artificial local",
   "main": "main.js",
   "author": "DocenTech",
