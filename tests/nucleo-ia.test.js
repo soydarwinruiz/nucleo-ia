@@ -14,7 +14,7 @@ test('dos clientes comparten una instancia, cola, cancelación y mantenimiento',
   t.after(async()=>{await broker.shutdown();await fs.rm(root,{recursive:true,force:true});});
   const a=createClient({root}),b=createClient({root}),sel={engine:exe,model};
   const chat=text=>({messages:[{role:'user',content:text}],stream:false});
-  const responses=await Promise.all([a.chat(sel,chat('Tiza')),b.chat(sel,chat('Trazo'))]);await Promise.all(responses.map(r=>r.json()));
+  const responses=await Promise.all([a.chat(sel,chat('Cliente A')),b.chat(sel,chat('Cliente B'))]);await Promise.all(responses.map(r=>r.json()));
   assert.equal(starts,1);assert.equal(max,1);assert.equal(seen.length,2);
   assert.equal((await a.status()).running,true);
   const forged=await fetch('http://127.0.0.1:'+portFor(root)+'/status');assert.equal(forged.status,401);

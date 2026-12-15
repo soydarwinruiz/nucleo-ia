@@ -1,6 +1,6 @@
 'use strict';
-// Nucleo IA v1 - same file is bundled by Tiza, Trazo and future local desktop clients.
-// One authenticated per-user broker, launched on demand. Does not read academic data.
+// Nucleo IA v1 - local inference protocol for compatible desktop clients.
+// One authenticated per-user broker, launched on demand.
 const fs=require('node:fs'),fsp=fs.promises,path=require('node:path'),crypto=require('node:crypto'),http=require('node:http'),net=require('node:net');
 const {spawn}=require('node:child_process');
 const PROTOCOL=1,HOST='127.0.0.1',IDLE=5*60000,MAX_BODY=2*1024*1024,MAX_QUEUE=8;

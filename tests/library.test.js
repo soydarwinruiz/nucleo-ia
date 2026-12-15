@@ -6,8 +6,8 @@ test('registro sin copiar, perfiles, detección y retirada no destructiva',async
  const file=path.join(old,'local.gguf'),exe=path.join(old,process.platform==='win32'?'llama-server.exe':'llama-server');
  await fs.writeFile(file,Buffer.concat([Buffer.from('GGUF'),Buffer.alloc(4096)]));await fs.writeFile(exe,'test executable');
  const l=await new Library(path.join(dir,'central')).load(),d=await l.discover(appData);assert.equal(d.models.length,1);assert.equal(d.engines.length,1);
- const m=await l.addModel(file);await l.addModel(file);assert.equal(l.data.models.length,1);await l.setEngine(exe);await l.profile('tiza',m.id);
- const reload=await new Library(l.root).load();const s=await reload.selection('tiza');assert.equal(s.model,await fs.realpath(file));await reload.remove(m.id);assert.ok((await fs.stat(file)).isFile());
+ const m=await l.addModel(file);await l.addModel(file);assert.equal(l.data.models.length,1);await l.setEngine(exe);await l.profile('app-cliente',m.id);await l.profile('app-otro','');
+ const reload=await new Library(l.root).load();const s=await reload.selection('app-cliente');assert.equal(s.model,await fs.realpath(file));assert.equal((await reload.selection('app-otro')).model,s.model);assert.ok(Object.hasOwn(reload.data.profiles,'app-otro'));await reload.removeProfile('app-otro');assert.ok(!Object.hasOwn(reload.data.profiles,'app-otro'));await assert.rejects(reload.profile('__proto__',m.id));await reload.remove(m.id);assert.equal(reload.data.profiles['app-cliente'],'');assert.ok((await fs.stat(file)).isFile());
  const invalid=path.join(old,'invalid.gguf');await fs.writeFile(invalid,'bad');await assert.rejects(modelFile(invalid));
 });
 test('catálogo valida revisión y hash de fuentes públicas',async()=>{

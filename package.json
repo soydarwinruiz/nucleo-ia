@@ -1,8 +1,8 @@
 {
   "name": "nucleo-ia",
   "productName": "Núcleo IA",
-  "version": "0.1.0",
-  "description": "Administrador local de modelos de inteligencia artificial",
+  "version": "0.1.1",
+  "description": "Motor y administrador de inteligencia artificial local",
   "main": "main.js",
   "author": "DocenTech",
   "license": "MIT",
@@ -28,20 +28,24 @@
       "downloads.js",
       "catalog.js",
       "nucleo-ia.js",
-      "sdk.js"
+      "sdk.js",
+      "brand/**/*"
     ],
     "win": {
       "target": [
         "nsis",
         "portable"
       ],
-      "artifactName": "NucleoIA-${version}-${arch}.${ext}"
+      "artifactName": "NucleoIA-${version}-${arch}.${ext}",
+      "icon": "brand/icon.ico"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "artifactName": "NucleoIA-Setup-${version}.${ext}",
-      "shortcutName": "Núcleo IA"
+      "shortcutName": "Núcleo IA",
+      "installerIcon": "brand/icon.ico",
+      "uninstallerIcon": "brand/icon.ico"
     },
     "portable": {
       "artifactName": "NucleoIA-Portable-${version}.${ext}"

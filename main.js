@@ -1,5 +1,5 @@
 'use strict';
-const {app,BrowserWindow,dialog,ipcMain,shell}=require('electron');
+const {app,BrowserWindow,dialog,ipcMain,shell,nativeImage}=require('electron');
 const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{execFile}=require('node:child_process'),{promisify}=require('node:util');
 const {Library,scanTree}=require('./library'),{MODELS,ENGINE,resolveModel}=require('./catalog'),{verifiedDownload,getJson,shaFile}=require('./downloads'),{createClient,sharedRoot}=require('./nucleo-ia');
 const run=promisify(execFile);
@@ -43,7 +43,7 @@ function register(){
   const {models,engines}=detection;if(!models.length&&!engines.length)throw Error('No se encontraron archivos.');
   const detail=models.map(m=>m.file).concat(engines[0]?[engines[0].file]:[]).join('\n').slice(0,3500);
   if(!await confirm('Registrar los modelos detectados'+(!lib.data.engine&&engines.length?' y autorizar el motor encontrado':''),detail+'\nNo se moverán ni copiarán los archivos. Autoriza únicamente instalaciones propias de confianza.'))return false;
-  for(const m of models)await lib.addModel(m.file,{origin:'Instalación existente de Tiza'});
+  for(const m of models)await lib.addModel(m.file,{origin:'Instalación local existente'});
   if(!lib.data.engine&&engines[0])await lib.setEngine(engines[0].file);
   detection=null;return true;
  }));
@@ -51,6 +51,7 @@ function register(){
  handler('engineImport',async()=>mutate(async()=>{const f=await pick('Seleccionar llama-server de confianza',['openFile'],process.platform==='win32'?[{name:'Ejecutable',extensions:['exe']}]:[]);if(!f)return false;if(!await confirm('Autorizar este motor local',f+'\nSe ejecutará bajo tu cuenta. Selecciona solo llama.cpp de una fuente de confianza.'))return false;return lib.setEngine(f);}));
  handler('folder',async()=>mutate(async()=>{const f=await pick('Carpeta para nuevas descargas',['openDirectory','createDirectory']);if(!f)return false;await lib.setFolder(f);return true;}));
  handler('profile',(id,model)=>mutate(()=>lib.profile(id,model)));
+ handler('removeProfile',id=>mutate(async()=>{if(id==='default')throw Error('No se puede retirar el perfil predeterminado.');if(!await confirm('Retirar perfil',id+'\nNo se eliminarán modelos ni archivos.'))return false;return lib.removeProfile(id);}));
  handler('remove',(id,physical)=>mutate(async()=>{
   const m=lib.data.models.find(x=>x.id===id);if(!m)throw Error('Modelo no registrado.');
   if(!physical){if(!await confirm('Retirar de la biblioteca',m.name+'\nEl archivo permanecerá en el disco.'))return false;return lib.remove(id);}
@@ -106,13 +107,15 @@ if(single){
  app.whenReady().then(async()=>{
   const root=sharedRoot(app.getPath('appData'));
   try{lib=await new Library(root).load();core=createClient({root});}catch(e){bootError='No se pudo abrir la biblioteca: '+e.message;}
-  register();win=new BrowserWindow({width:1200,height:820,minWidth:780,minHeight:610,show:!smoke,title:'Núcleo IA',backgroundColor:'#111820',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+  if(process.platform==='win32')app.setAppUserModelId('local.docentech.nucleoia');
+  const icon=nativeImage.createFromPath(path.join(__dirname,'brand','icon.png'));
+  register();win=new BrowserWindow({width:1200,height:820,minWidth:780,minHeight:610,show:!smoke,title:'Núcleo IA',icon,backgroundColor:'#111820',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
   win.setMenu(null);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());await win.loadFile('index.html');
   if(smoke){
    try{
-    if(bootError)throw Error(bootError);
-    const result=await win.webContents.executeJavaScript("(async()=>{for(let i=0;i<60;i++){if(document.getElementById('content')?.textContent.includes('Reutiliza tu IA existente'))break;await new Promise(r=>setTimeout(r,100));}const initial=document.getElementById('content').textContent;document.querySelector('[data-view=catalog]').click();const catalog=document.getElementById('content').textContent;document.querySelector('[data-view=library]').click();return {initial,catalog,library:document.getElementById('content').textContent,api:!!window.nucleo};})()");
-    if(!result.api||!result.initial.includes('Reutiliza tu IA existente')||!result.catalog.includes('Qwen3 4B')||!result.library.includes('Biblioteca de modelos'))throw Error('La interfaz no mostró los módulos esperados');
+    if(bootError)throw Error(bootError);if(icon.isEmpty()||icon.getSize().width!==512)throw Error('Icono de aplicación no válido.');
+    const result=await win.webContents.executeJavaScript("(async()=>{for(let i=0;i<60;i++){if(document.getElementById('content')?.textContent.includes('Reutiliza tu IA existente'))break;await new Promise(r=>setTimeout(r,100));}const initial=document.getElementById('content').textContent;const logo=document.querySelector('.brand img');if(!logo||!logo.complete||!logo.naturalWidth)throw Error('No se mostró el logotipo');document.querySelector('[data-view=catalog]').click();const catalog=document.getElementById('content').textContent;document.querySelector('[data-view=library]').click();const library=document.getElementById('content').textContent;document.querySelector('[data-view=apps]').click();return {initial,catalog,library,apps:document.getElementById('content').textContent,api:!!window.nucleo};})()");
+    if(!result.api||!result.initial.includes('Reutiliza tu IA existente')||!result.catalog.includes('Qwen3 4B')||!result.library.includes('Biblioteca de modelos')||!result.apps.includes('No hay perfiles personalizados')||/\b(Tiza|Trazo|Creativa|Pizarra Local)\b/i.test([result.initial,result.catalog,result.library,result.apps].join(' ')))throw Error('La interfaz no mostró los módulos esperados');
     await fs.writeFile(path.join(path.resolve(process.env.NUCLEO_SMOKE_DIR),'ui-ok.json'),JSON.stringify({ok:true}));
     app.exit(0);
    }catch(e){await fs.writeFile(path.join(path.resolve(process.env.NUCLEO_SMOKE_DIR),'ui-error.txt'),String(e.stack||e)).catch(()=>{});app.exit(1);}

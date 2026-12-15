@@ -27,6 +27,8 @@ class Library{
  async load(){
   await fsp.mkdir(this.root,{recursive:true,mode:0o700});try{const s=await fsp.lstat(this.file);if(!s.isFile()||s.isSymbolicLink()||s.size>2*1024**2)throw Error('Biblioteca no válida.');
    const d=JSON.parse(await fsp.readFile(this.file,'utf8'));if(d.version!==1||!Array.isArray(d.models)||!d.profiles||typeof d.downloadDir!=='string')throw Error('Formato de biblioteca no compatible.');this.data=d;
+   // Normalize labels from earlier versions, without changing stored file paths.
+   for(const m of this.data.models)if(typeof m.origin==='string'&&m.origin.startsWith('Instalación existente de '))m.origin='Instalación local existente';
   }catch(e){if(e.code!=='ENOENT')throw e;}
   if(this.data.downloadDir===path.join(this.root,'modelos'))await fsp.mkdir(this.data.downloadDir,{recursive:true});
   return this;
@@ -45,8 +47,11 @@ class Library{
  }
  async setEngine(file){this.data.engine=await engineFile(file);await this.save();return this.data.engine;}
  async discover(appData){
-  const roots=[];
-  for(const e of await fsp.readdir(appData,{withFileTypes:true}).catch(()=>[]))if(e.isDirectory()&&!e.isSymbolicLink()&&/^(planeador[ -]?docente|tiza)$/i.test(e.name))roots.push(path.join(appData,e.name,'ia-local'));
+  // Recognize local IA directories generically, without depending on application names.
+  const candidates=[this.data.downloadDir,path.join(this.root,'motores'),path.join(appData,'ia-local')];
+  for(const e of await fsp.readdir(appData,{withFileTypes:true}).catch(()=>[]))if(e.isDirectory()&&!e.isSymbolicLink())candidates.push(path.join(appData,e.name,'ia-local'));
+  const roots=new Set();
+  for(const dir of candidates){try{const st=await fsp.lstat(dir);if(st.isDirectory()&&!st.isSymbolicLink())roots.add(await fsp.realpath(dir));}catch{}}
   const models=[],engines=[];
   for(const root of roots)for(const file of await scanTree(root)){
     try{if(/\.gguf$/i.test(file))models.push(await modelFile(file));else engines.push(await engineFile(file));}catch{}
@@ -55,14 +60,22 @@ class Library{
   return {models:[...new Map(models.map(m=>[canonical(m.file),m])).values()],engines:[...new Map(engines.map(e=>[canonical(e.file),e])).values()]};
  }
  async setFolder(file){const real=await fsp.realpath(file);if(!(await fsp.stat(real)).isDirectory())throw Error('Selecciona una carpeta.');this.data.downloadDir=real;await this.save();}
- async profile(app,id){if(!ID.test(app)||!['default','tiza','trazo','creativa'].includes(app)&&!app.startsWith('app-'))throw Error('Identificador de aplicación inválido.');if(id&&!this.data.models.some(m=>m.id===id))throw Error('Modelo no disponible.');if(id)this.data.profiles[app]=id;else delete this.data.profiles[app];await this.save();}
+ async profile(app,id){
+  if(typeof app!=='string'||!ID.test(app)||['__proto__','constructor','prototype'].includes(app))throw Error('Identificador de cliente inválido.');
+  if(typeof id!=='string'||id&&!this.data.models.some(m=>m.id===id))throw Error('Modelo no disponible.');
+  this.data.profiles[app]=id;await this.save();
+ }
+ async removeProfile(app){
+  if(typeof app!=='string'||app==='default'||!Object.hasOwn(this.data.profiles,app))return false;
+  delete this.data.profiles[app];await this.save();return true;
+ }
  async selection(app='default',id=''){
-  const m=this.data.models.find(m=>m.id===(id||this.data.profiles[app]||this.data.profiles.default)),e=this.data.engine;
+  const m=this.data.models.find(m=>m.id===(id||(Object.hasOwn(this.data.profiles,app)?this.data.profiles[app]:'')||this.data.profiles.default)),e=this.data.engine;
   if(!m||!e)throw Error('Selecciona un motor y un modelo en la biblioteca.');
   const s={engine:e.file,model:m.file,engineSize:e.size,engineMtime:e.mtime,modelSize:m.size,modelMtime:m.mtime};await verifySelection(s);return s;
  }
  async remove(id){const m=this.data.models.find(m=>m.id===id);if(!m)return false;
-  this.data.models=this.data.models.filter(x=>x.id!==id);for(const [k,v] of Object.entries(this.data.profiles))if(v===id)delete this.data.profiles[k];
+  this.data.models=this.data.models.filter(x=>x.id!==id);for(const [k,v] of Object.entries(this.data.profiles))if(v===id)this.data.profiles[k]='';
   if(!this.data.profiles.default&&this.data.models.length)this.data.profiles.default=this.data.models[0].id;
   await this.save();return true;
  }
