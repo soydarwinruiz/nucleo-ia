@@ -32,7 +32,9 @@
       "brand/**/*",
       "api-config.js",
       "updater.js",
-      "hardware.js"
+      "hardware.js",
+      "knowledge.js",
+      "audio.js"
     ],
     "win": {
       "target": [

@@ -169,7 +169,7 @@ function createEngineManager(root,{spawnImpl=spawn,fetchImpl=fetch,portImpl=free
     const opt=sel.options||runtimeOptions(),args=['-m',sel.model,'--host',HOST,'--port',String(port),'-c',String(opt.context),'--parallel','1','--jinja','--api-key',token];
     if(!opt.reasoning)args.push('--reasoning-budget','0');
     if(opt.threads)args.push('-t',String(opt.threads));if(opt.gpuLayers>=0)args.push('-ngl',String(opt.gpuLayers));
-    if(sel.mode==='embedding')args.push('--embedding','--pooling','mean');
+    if(sel.mode==='embedding')args.push('--embedding');
     if(sel.projector&&sel.mode!=='embedding')args.push('--mmproj',sel.projector);
     try{child=spawnImpl(sel.engine,args,{cwd:path.dirname(sel.engine),windowsHide:true,shell:false,stdio:['ignore','ignore','pipe'],env});}
     catch(e){fs.rmSync(path.join(root,'motor-v1.json'),{force:true});throw e;}

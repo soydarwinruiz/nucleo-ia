@@ -1,10 +1,11 @@
 'use strict';
 const {app,BrowserWindow,dialog,ipcMain,shell,nativeImage,clipboard}=require('electron');
 const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{execFile}=require('node:child_process'),{promisify}=require('node:util');
-const {Library,scanTree}=require('./library'),{MODELS,ENGINE,resolveModel}=require('./catalog'),{verifiedDownload,getJson,shaFile}=require('./downloads'),{createClient,sharedRoot}=require('./nucleo-ia');
+const {Library,scanTree}=require('./library'),{MODELS,ENGINE,ENGINES,resolveModel,searchCatalog,inspectRepo,externalSpec}=require('./catalog'),{verifiedDownload,getJson,shaFile}=require('./downloads'),{createClient,sharedRoot}=require('./nucleo-ia');
 const run=promisify(execFile);
 const {ApiConfig,read,write}=require('./api-config'),{createUpdater}=require('./updater'),{detectHardware,recommendation}=require('./hardware');
-let apiConfig,updater,updateTimer,updateInstalling=false;
+const {Knowledge}=require('./knowledge'),{Audio}=require('./audio');
+let apiConfig,updater,updateTimer,updateInstalling=false,knowledge,audio,repoInfo=null,mediaJob=null,pendingImage=null;
 let win,lib,core,job=null,changing=false,chat=null,detection=null,bootError='';
 const smoke=process.argv.includes('--smoke-test')&&process.env.NUCLEO_SMOKE_DIR;
 if(smoke){
@@ -27,7 +28,7 @@ async function state(){
  let free=null;try{const d=await fs.statfs(lib.data.downloadDir);free=d.bavail*d.bsize;}catch{}
  const models=await Promise.all(lib.data.models.map(async m=>{let available=false;try{const s=await fs.stat(m.file);available=s.isFile()&&s.size===m.size&&s.mtimeMs===m.mtime;}catch{}return {...m,available};}));
  let engineAvailable=false;try{const e=lib.data.engine,s=e&&await fs.stat(e.file);engineAvailable=!!(s&&s.isFile()&&s.size===e.size&&s.mtimeMs===e.mtime);}catch{}
- return {version:app.getVersion(),library:{...lib.data,models,engineAvailable},catalog:MODELS,status,hardware:{...await detectHardware(),disk:free},api:{...apiConfig.info(),url:core.url},update:updater.info(),job:job&&{id:job.id},chat:!!chat};
+ return {version:app.getVersion(),library:{...lib.data,models,engineAvailable},catalog:MODELS,status,hardware:{...await detectHardware(),disk:free},api:{...apiConfig.info(),url:core.url},update:updater.info(),engines:ENGINES.map(({assets,...e})=>({...e,size:assets.reduce((n,a)=>n+a.size,0)})),documents:knowledge.info(),audio:audio.info(),mediaBusy:!!mediaJob,job:job&&{id:job.id},chat:!!chat};
 }
 function startJob(id,fn){
  if(job||changing)throw Error('Ya hay una descarga u operación en curso.');
@@ -61,7 +62,7 @@ function register(){
  handler('updateCancel',()=>updater.cancel());
  handler('updateInstall',async()=>{
   if(!app.isPackaged||process.platform!=='win32')throw Error('Actualización disponible desde el ejecutable Windows.');
-  if(updateInstalling||job||changing||chat)throw Error('Finaliza primero las operaciones activas.');
+  if(updateInstalling||job||changing||chat||mediaJob)throw Error('Finaliza primero las operaciones activas.');
   const ready=await updater.verified(),s=await core.status();if(s.busy||s.queued||s.maintenance)throw Error('Hay solicitudes de IA activas. Intenta cuando termine.');
   if(!await confirm('Instalar Núcleo IA '+ready.version,'Se conservarán la biblioteca, los modelos y las preferencias. El programa se cerrará para aplicar la actualización.'))return false;
   updateInstalling=true;
@@ -120,6 +121,51 @@ function register(){
   if(!await confirm('Borrar definitivamente este modelo descargado',m.file+'\nLas aplicaciones que utilicen esta ruta perderán el acceso. No se borrará si el motor está ocupado.'))return false;
   return core.withMaintenance(async signal=>{const s=await fs.lstat(m.file);if(s.isSymbolicLink()||!s.isFile()||s.size!==m.size||s.mtimeMs!==m.mtime)throw Error('El archivo cambió. No se borrará.');signal.throwIfAborted();await fs.unlink(m.file);return lib.remove(id);});
  }));
+ handler('searchCatalog',q=>searchCatalog(q,getJson));
+ handler('inspectRepo',async repo=>{repoInfo=await inspectRepo(repo,getJson);return repoInfo;});
+ handler('externalDownload',async(file,kind,attachTo)=>{
+   const spec=externalSpec(repoInfo,file);
+   if(spec.projector&&!lib.data.models.some(m=>m.id===attachTo))throw Error('Selecciona el modelo de visión correspondiente.');
+   if(!spec.projector&&!['chat','embedding','vision'].includes(kind))throw Error('Selecciona el tipo de modelo.');
+   if(!await confirm('Descargar archivo GGUF',spec.repo+'/'+spec.file+'\nTamaño: '+(spec.size/1e9).toFixed(2)+' GB\nLicencia: '+spec.license+'\nComprueba las condiciones de uso y la compatibilidad antes de continuar.'))return false;
+   return startJob('external:'+spec.file,async(signal,progress)=>{
+    const dest=await verifiedDownload(spec,lib.data.downloadDir,{signal,progress});
+    if(spec.projector)return lib.configureModel(attachTo,'vision',dest);
+    return lib.addModel(dest,{name:spec.name,origin:spec.repo,sha:spec.sha,managed:true,kind:kind==='embedding'?'embedding':'chat'});
+   });
+ });
+ handler('importDocument',async()=>mutate(async()=>{const file=await pick('Importar documento local UTF-8',['openFile'],[{name:'Documentos de texto',extensions:['txt','md','csv','json','log']}]);return file?knowledge.add(file):false;}));
+ handler('removeDocument',id=>mutate(async()=>{if(!await confirm('Retirar documento','Se eliminará únicamente la copia de texto de la biblioteca.'))return false;return knowledge.remove(id);}));
+ handler('attachImage',async()=>{
+   const file=await pick('Elegir imagen local',['openFile'],[{name:'Imágenes',extensions:['png','jpg','jpeg','webp']}]);if(!file)return null;
+   const s=await fs.stat(file);if(!s.isFile()||s.size>5*1024**2)throw Error('Selecciona una imagen de hasta 5 MB.');
+   const mime={'.png':'png','.jpg':'jpeg','.jpeg':'jpeg','.webp':'webp'}[path.extname(file).toLowerCase()];if(!mime)throw Error('Formato no admitido.');
+   const bytes=await fs.readFile(file);const img=nativeImage.createFromBuffer(bytes);if(img.isEmpty())throw Error('Imagen no válida.');
+   pendingImage={id:crypto.randomUUID(),name:path.basename(file),url:'data:image/'+mime+';base64,'+bytes.toString('base64')};
+   return {id:pendingImage.id,name:pendingImage.name};
+ });
+ handler('clearImage',()=>{pendingImage=null;return true;});
+ handler('audioConfigure',kind=>mutate(async()=>{
+   if(!['whisper','piper'].includes(kind))throw Error('Motor de audio no disponible.');
+   const exe=await pick('Seleccionar ejecutable local de '+kind,['openFile'],[{name:'Ejecutable',extensions:['exe']}]);if(!exe)return false;
+   const model=await pick('Seleccionar modelo local',['openFile'],[{name:'Modelo',extensions:[kind==='whisper'?'bin':'onnx']}]);if(!model)return false;
+   const config=kind==='piper'?await pick('Seleccionar configuración JSON de la voz',['openFile'],[{name:'JSON',extensions:['json']}]):null;if(kind==='piper'&&!config)return false;
+   if(!await confirm('Autorizar motor de audio',exe+'\n'+model+'\nUsa únicamente ejecutables y modelos de confianza.'))return false;
+   return audio.configure(kind,exe,model,config);
+ }));
+ handler('transcribe',async language=>{
+   if(mediaJob)throw Error('Hay una operación de audio activa.');
+   const file=await pick('Seleccionar WAV local',['openFile'],[{name:'WAV',extensions:['wav']}]);if(!file)return false;
+   const ctl=new AbortController();mediaJob=ctl;event('core:changed',{});
+   try{return await audio.transcribe(file,language,ctl.signal);}finally{mediaJob=null;event('core:changed',{});}
+ });
+ handler('synthesize',async text=>{
+   if(mediaJob)throw Error('Hay una operación de audio activa.');
+   const r=await dialog.showSaveDialog(win,{title:'Guardar voz generada',defaultPath:'voz.wav',filters:[{name:'WAV',extensions:['wav']}]});if(r.canceled||!r.filePath)return false;
+   const ctl=new AbortController();mediaJob=ctl;event('core:changed',{});
+   try{return await audio.synthesize(text,r.filePath,ctl.signal);}finally{mediaJob=null;event('core:changed',{});}
+ });
+ handler('cancelAudio',()=>{mediaJob?.abort();return true;});
  handler('download',async id=>{
   const known=MODELS.find(m=>m.id===id);if(!known)throw Error('Modelo no disponible.');
   if(!await confirm('Descargar '+known.name,known.repo+'\nLicencia: '+known.license+'\nQ4_K_M. '+(known.known?'':'Compatibilidad pendiente de prueba. Solo texto por ahora. ')+'Sin suscripción.'))return false;
@@ -132,15 +178,25 @@ function register(){
    return lib.addModel(dest,{name:spec.name,origin:spec.repo,catalogId:id,sha:spec.sha,managed:true});
   });
  });
- handler('engineDownload',async()=>{
+ handler('engineDownload',async(id='cpu')=>{
   if(process.platform!=='win32'||os.arch()!=='x64')throw Error('La descarga automática inicial es para Windows x64.');
-  if(!await confirm('Instalar llama.cpp CPU x64','Descarga verificada de unos 25 MB. Se conservará el motor anterior. No se descargará ningún modelo.'))return false;
-  return startJob('engine',async(signal,progress)=>{
-   const archive=await verifiedDownload(ENGINE,path.join(lib.root,'descargas'),{signal,progress}),folder=path.join(lib.root,'motores','b12815-'+crypto.randomUUID());
+  const engine=ENGINES.find(e=>e.id===id);if(!engine)throw Error('Motor fuera del catálogo.');
+  if(!await confirm('Instalar motor '+engine.name,'Descarga oficial verificada. Tamaño: '+(engine.assets.reduce((n,a)=>n+a.size,0)/1e6).toFixed(0)+' MB. Se conservarán los modelos y el motor anterior. Los controladores deben ser compatibles.'))return false;
+  return startJob('engine:'+id,async(signal,progress)=>{
+   const folder=path.join(lib.root,'motores','b12815-'+id+'-'+crypto.randomUUID());
    await fs.mkdir(folder,{recursive:true});
-   try{signal.throwIfAborted();progress({phase:'Preparando motor',done:1,total:1});
-    await run('powershell.exe',['-NoProfile','-NonInteractive','-Command','Expand-Archive -LiteralPath $env:NUCLEO_ARCHIVE -DestinationPath $env:NUCLEO_DEST -ErrorAction Stop'],{windowsHide:true,timeout:120000,signal,env:{...process.env,NUCLEO_ARCHIVE:archive,NUCLEO_DEST:folder}});
-    const files=await scanTree(folder,3),exe=files.find(f=>path.basename(f).toLowerCase()==='llama-server.exe');if(!exe)throw Error('El paquete no contiene llama-server.');
+   try{
+    for(const asset of engine.assets){
+     const archive=await verifiedDownload(asset,path.join(lib.root,'descargas'),{signal,progress});
+     signal.throwIfAborted();progress({phase:'Preparando '+asset.file,done:1,total:1});
+     await run('powershell.exe',['-NoProfile','-NonInteractive','-Command','Expand-Archive -LiteralPath $env:NUCLEO_ARCHIVE -DestinationPath $env:NUCLEO_DEST -Force -ErrorAction Stop'],{windowsHide:true,timeout:180000,signal,env:{...process.env,NUCLEO_ARCHIVE:archive,NUCLEO_DEST:folder}});
+    }
+    const files=await scanTree(folder,4),exe=files.find(f=>path.basename(f).toLowerCase()==='llama-server.exe');if(!exe)throw Error('El paquete no contiene llama-server.');
+    if(id==='cuda'){
+      // Official runtime archives can unpack into a separate subdirectory.
+      async function dlls(dir,depth=4){if(depth<0)return [];const list=await fs.readdir(dir,{withFileTypes:true}),out=[];for(const x of list){const p=path.join(dir,x.name);if(x.isDirectory()&&!x.isSymbolicLink())out.push(...await dlls(p,depth-1));else if(x.isFile()&&/^(cudart|cublas|cublasLt).*\.dll$/i.test(x.name))out.push(p);}return out;}
+      for(const dll of await dlls(folder)){const dest=path.join(path.dirname(exe),path.basename(dll));if(path.resolve(dest)!==path.resolve(dll))await fs.copyFile(dll,dest);}
+    }
     signal.throwIfAborted();return await lib.setEngine(exe);
    }catch(e){await fs.rm(folder,{recursive:true,force:true});throw e;}
   });
@@ -167,7 +223,7 @@ function register(){
 if(single){
  app.whenReady().then(async()=>{
   const root=sharedRoot(app.getPath('appData'));
-  try{lib=await new Library(root).load();core=createClient({root});apiConfig=await new ApiConfig(root).load();
+  try{lib=await new Library(root).load();core=createClient({root});apiConfig=await new ApiConfig(root).load();knowledge=await new Knowledge(root).load();audio=await new Audio(root).load();
    updater=createUpdater({root,current:app.getVersion(),portable:!!process.env.PORTABLE_EXECUTABLE_FILE,supported:app.isPackaged&&process.platform==='win32',notify:d=>event('core:update',d)});
    await updater.load();
   }catch(e){bootError='No se pudo abrir la biblioteca: '+e.message;}
@@ -191,5 +247,5 @@ if(single){
   }
  }).catch(e=>{console.error(e);app.exit(1);});
  app.on('second-instance',()=>{if(win){if(win.isMinimized())win.restore();win.focus();}});
- app.on('window-all-closed',()=>app.quit());app.on('before-quit',()=>{clearInterval(updateTimer);updater?.cancel();job?.ctl.abort();chat?.abort();});
+ app.on('window-all-closed',()=>app.quit());app.on('before-quit',()=>{clearInterval(updateTimer);updater?.cancel();job?.ctl.abort();chat?.abort();mediaJob?.abort();});
 }
