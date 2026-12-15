@@ -1,0 +1,57 @@
+name: Validar y compilar Núcleo IA
+on:
+  push:
+    branches: [main, 'desarrollo/administrador']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: node --check main.js && node --check ui.js && node --check preload.js
+  windows:
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Probar núcleo empaquetado
+        run: node tests/packaged.js "dist/win-unpacked/Nucleo IA.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NucleoIA-Windows
+          path: dist/*.exe
+          if-no-files-found: error
+      - name: Publicar versión piloto
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = node -p "require('./package.json').version"
+          $tag = "v$v"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "La versión ya existe"; exit 0 }
+          $assets = @(Get-ChildItem dist/*.exe | ForEach-Object { $_.FullName })
+          gh release create $tag --target $env:GITHUB_SHA --title "Núcleo IA $v - piloto" --notes "Versión inicial de prueba. Reutiliza modelos instalados. Ejecutables sin firma." --prerelease @assets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
