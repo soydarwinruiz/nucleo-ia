@@ -35,7 +35,8 @@
       "hardware.js",
       "knowledge.js",
       "audio.js",
-      "chat-stream.js"
+      "chat-stream.js",
+      "archives.js"
     ],
     "win": {
       "target": [

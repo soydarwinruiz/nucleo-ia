@@ -3,6 +3,7 @@ const {app,BrowserWindow,dialog,ipcMain,shell,nativeImage,clipboard}=require('el
 const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{execFile,spawn}=require('node:child_process'),{promisify}=require('node:util');
 const {Library,scanTree}=require('./library'),{MODELS,ENGINE,ENGINES,resolveModel,searchCatalog,inspectRepo,externalSpec}=require('./catalog'),{verifiedDownload,getJson,shaFile}=require('./downloads'),{createClient,sharedRoot}=require('./nucleo-ia');
 const run=promisify(execFile);
+const {extractVerifiedArchive}=require('./archives');
 const {ApiConfig,read,write}=require('./api-config'),{createUpdater}=require('./updater'),{detectHardware,recommendation}=require('./hardware');
 const {Knowledge}=require('./knowledge'),{Audio}=require('./audio'),{consumeSSE}=require('./chat-stream');
 let chatPrefs={save:false,history:[]};
@@ -211,7 +212,7 @@ function register(){
     for(const asset of engine.assets){
      const archive=await verifiedDownload(asset,path.join(lib.root,'descargas'),{signal,progress});
      signal.throwIfAborted();progress({phase:'Preparando '+asset.file,done:1,total:1});
-     await run('powershell.exe',['-NoProfile','-NonInteractive','-Command','Expand-Archive -LiteralPath $env:NUCLEO_ARCHIVE -DestinationPath $env:NUCLEO_DEST -Force -ErrorAction Stop'],{windowsHide:true,timeout:180000,signal,env:{...process.env,NUCLEO_ARCHIVE:archive,NUCLEO_DEST:folder}});
+     await extractVerifiedArchive(archive,folder,{signal});
     }
     const files=await scanTree(folder,4),exe=files.find(f=>path.basename(f).toLowerCase()==='llama-server.exe');if(!exe)throw Error('El paquete no contiene llama-server.');
     if(id==='cuda'){

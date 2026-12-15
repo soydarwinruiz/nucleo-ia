@@ -7,7 +7,7 @@ La versión 0.9.0 es una candidata avanzada, no una declaración de compatibilid
 | Biblioteca | Registro por ruta, respaldo de metadatos, recuperación, eliminación no destructiva, verificación de descargas. |
 | API | Autenticación, revocación, modelo autorizado, rechazo de URLs remotas, cola y cancelación, compatibilidad v1. |
 | Inferencia CPU | Chat real con Qwen3 0.6B, streaming, dos clientes reutilizan el PID y embeddings con modelo MiniLM. |
-| Instalador | Pruebas del binario empaquetado, icono, interfaz y recursos. |
+| Instalador | Pruebas del binario empaquetado, icono, interfaz, recursos y extracción del paquete oficial con tar del sistema. |
 | Actualización | Selección de versión oficial, digest, reanudación, rechazo de archivo manipulado, cierre sin interrumpir trabajo ajeno. |
 | GPU | Prueba física con CUDA/Vulkan, memoria y controladores; CPU como alternativa. |
 | Visión | Probar modelo y proyector concretos; verificar dimensiones y resultados. |
