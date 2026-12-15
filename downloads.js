@@ -43,6 +43,12 @@ async function verifiedDownload(spec,directory,{signal,progress=()=>{},fetcher=f
  if(await shaFile(partial,signal,n=>progress({phase:'Verificando SHA-256',done:n,total:spec.size}))!==spec.sha){await fsp.unlink(partial);throw Error('La huella no coincide; se descartó la descarga alterada.');}
  signal?.throwIfAborted();
  // Keep the final file immutable and avoid replacing existing files.
- await fsp.link(partial,dest);await fsp.unlink(partial);return dest;
+ try{await fsp.link(partial,dest);await fsp.unlink(partial);}
+ catch(e){
+  // FAT/exFAT removable storage may not support hard links. The app has a single writer.
+  if(!['EPERM','ENOTSUP','EOPNOTSUPP','EXDEV'].includes(e.code)||await regular(dest))throw e;
+  await fsp.rename(partial,dest);
+ }
+ return dest;
 }
 module.exports={allowed,request,getJson,shaFile,verifiedDownload};

@@ -26,6 +26,6 @@ Consulta PROTOCOLO.md. No expongas tokens al renderer. Las aplicaciones bajo el 
     npm start
     npm run dist:win
 
-GitHub Actions valida Windows y Linux y compila instaladores de Windows x64. Publicación preliminar tras pruebas. Ejecutables sin firma; no incluye aún autoactualización, visión, voz, selección de GPU ni autorizaciones granulares. No se modifican automáticamente los clientes existentes.
+GitHub Actions valida Windows y Linux, compila instaladores de Windows x64 y comprueba el arranque del núcleo y las pantallas Inicio, Catálogo y Biblioteca desde el ejecutable empaquetado. Publicación preliminar tras pruebas. Ejecutables sin firma; no incluye aún autoactualización, visión, voz, selección de GPU ni autorizaciones granulares. No se modifican automáticamente los clientes existentes.
 
 Licencia MIT del proyecto; motor y modelos conservan sus propias licencias.

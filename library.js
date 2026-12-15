@@ -27,7 +27,9 @@ class Library{
  async load(){
   await fsp.mkdir(this.root,{recursive:true,mode:0o700});try{const s=await fsp.lstat(this.file);if(!s.isFile()||s.isSymbolicLink()||s.size>2*1024**2)throw Error('Biblioteca no válida.');
    const d=JSON.parse(await fsp.readFile(this.file,'utf8'));if(d.version!==1||!Array.isArray(d.models)||!d.profiles||typeof d.downloadDir!=='string')throw Error('Formato de biblioteca no compatible.');this.data=d;
-  }catch(e){if(e.code!=='ENOENT')throw e;}return this;
+  }catch(e){if(e.code!=='ENOENT')throw e;}
+  if(this.data.downloadDir===path.join(this.root,'modelos'))await fsp.mkdir(this.data.downloadDir,{recursive:true});
+  return this;
  }
  async save(){
   const tmp=this.file+'.'+crypto.randomUUID()+'.tmp';try{await fsp.writeFile(tmp,JSON.stringify(this.data,null,2),{flag:'wx',mode:0o600});await fsp.rename(tmp,this.file);}finally{await fsp.rm(tmp,{force:true});}

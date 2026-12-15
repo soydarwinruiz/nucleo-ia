@@ -4,6 +4,11 @@ const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:
 const {Library,scanTree}=require('./library'),{MODELS,ENGINE,resolveModel}=require('./catalog'),{verifiedDownload,getJson,shaFile}=require('./downloads'),{createClient,sharedRoot}=require('./nucleo-ia');
 const run=promisify(execFile);
 let win,lib,core,job=null,changing=false,chat=null,detection=null,bootError='';
+const smoke=process.argv.includes('--smoke-test')&&process.env.NUCLEO_SMOKE_DIR;
+if(smoke){
+ const root=path.resolve(process.env.NUCLEO_SMOKE_DIR);
+ app.setPath('appData',root);app.setPath('userData',path.join(root,'profile'));
+}
 const single=app.requestSingleInstanceLock();if(!single)app.quit();
 function event(channel,value){if(win&&!win.isDestroyed())win.webContents.send(channel,value);}
 function handler(name,fn){ipcMain.handle('core:'+name,async(e,...args)=>{
@@ -25,7 +30,8 @@ async function state(){
 function startJob(id,fn){
  if(job||changing)throw Error('Ya hay una descarga u operación en curso.');
  const ctl=new AbortController(),j={id,ctl};job=j;
- const progress=d=>event('core:progress',{id,...d});
+ let last=0,phase='';
+ const progress=d=>{const now=Date.now();if(d.phase!==phase||now-last>=150||d.done===d.total){last=now;phase=d.phase;event('core:progress',{id,...d});}};
  (async()=>{try{const data=await fn(ctl.signal,progress);event('core:finished',{id,ok:true,data});}catch(e){event('core:finished',{id,ok:false,error:ctl.signal.aborted?'Descarga pausada. Pulsa descargar para reanudar.':String(e.message||e).slice(0,650)});}finally{if(job===j)job=null;event('core:changed',{});}})();
  return {started:true,id};
 }
@@ -100,9 +106,18 @@ if(single){
  app.whenReady().then(async()=>{
   const root=sharedRoot(app.getPath('appData'));
   try{lib=await new Library(root).load();core=createClient({root});}catch(e){bootError='No se pudo abrir la biblioteca: '+e.message;}
-  register();win=new BrowserWindow({width:1200,height:820,minWidth:780,minHeight:610,title:'Núcleo IA',backgroundColor:'#111820',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+  register();win=new BrowserWindow({width:1200,height:820,minWidth:780,minHeight:610,show:!smoke,title:'Núcleo IA',backgroundColor:'#111820',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
   win.setMenu(null);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());await win.loadFile('index.html');
- });
+  if(smoke){
+   try{
+    if(bootError)throw Error(bootError);
+    const result=await win.webContents.executeJavaScript("(async()=>{for(let i=0;i<60;i++){if(document.getElementById('content')?.textContent.includes('Reutiliza tu IA existente'))break;await new Promise(r=>setTimeout(r,100));}const initial=document.getElementById('content').textContent;document.querySelector('[data-view=catalog]').click();const catalog=document.getElementById('content').textContent;document.querySelector('[data-view=library]').click();return {initial,catalog,library:document.getElementById('content').textContent,api:!!window.nucleo};})()");
+    if(!result.api||!result.initial.includes('Reutiliza tu IA existente')||!result.catalog.includes('Qwen3 4B')||!result.library.includes('Biblioteca de modelos'))throw Error('La interfaz no mostró los módulos esperados');
+    await fs.writeFile(path.join(path.resolve(process.env.NUCLEO_SMOKE_DIR),'ui-ok.json'),JSON.stringify({ok:true}));
+    app.exit(0);
+   }catch(e){await fs.writeFile(path.join(path.resolve(process.env.NUCLEO_SMOKE_DIR),'ui-error.txt'),String(e.stack||e)).catch(()=>{});app.exit(1);}
+  }
+ }).catch(e=>{console.error(e);app.exit(1);});
  app.on('second-instance',()=>{if(win){if(win.isMinimized())win.restore();win.focus();}});
  app.on('window-all-closed',()=>app.quit());app.on('before-quit',()=>{job?.ctl.abort();chat?.abort();});
 }

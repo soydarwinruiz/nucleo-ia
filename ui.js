@@ -1,12 +1,12 @@
 'use strict';
 const $=id=>document.getElementById(id),api=window.nucleo;
-let page='home',state=null,detect=null,history=[],chatBusy=false,chatModel='',loading=false,catalogQuery='';
+let page='home',state=null,detect=null,history=[],chatBusy=false,chatModel='',loading=false,pendingRefresh=false,catalogQuery='';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const gb=n=>Number.isFinite(n)?(n/1e9).toFixed(2)+' GB':'Por consultar';
 const titles={home:['Inicio','Tu centro de inteligencia artificial local'],catalog:['Catálogo','Descarga modelos gratuitos desde fuentes identificadas'],library:['Mis modelos','Conserva una única copia de cada archivo'],chat:['Chat local','Prueba el modelo sin enviar tu conversación a internet'],apps:['Aplicaciones','Asigna un perfil de modelo por programa'],settings:['Configuración','Motor, almacenamiento y recursos del equipo']};
 function notify(t,error=false){$('notice').hidden=!t;$('notice').textContent=t||'';$('notice').className=error?'error':'';}
 async function call(name,...args){const r=await api[name](...args);if(!r.ok)throw Error(r.error);return r.data;}
-async function refresh(){if(loading)return;loading=true;try{state=await call('state');$('version').textContent='Versión '+(state.version||'0.1.0');if(state.error)throw Error(state.error);if(page!=='chat'||!chatBusy&&document.activeElement?.id!=='question')draw();}catch(e){notify(e.message,true);}finally{loading=false;}}
+async function refresh(){if(loading){pendingRefresh=true;return;}loading=true;try{state=await call('state');$('version').textContent='Versión '+(state.version||'0.1.0');if(state.error)throw Error(state.error);if(page!=='chat'||!chatBusy&&document.activeElement?.id!=='question')draw();}catch(e){notify(e.message,true);}finally{loading=false;if(pendingRefresh){pendingRefresh=false;refresh();}}}
 function btn(t,a,id='',cls='',disabled=false){return '<button class="'+esc(cls)+'" data-action="'+esc(a)+'" data-id="'+esc(id)+'" '+(disabled?'disabled':'')+'>'+esc(t)+'</button>';}
 function options(selected,allowDefault=false){return (allowDefault?'<option value="">Usar modelo predeterminado</option>':'<option value="">Seleccionar modelo…</option>')+state.library.models.filter(m=>m.available).map(m=>'<option value="'+esc(m.id)+'" '+(selected===m.id?'selected':'')+'>'+esc(m.name)+'</option>').join('');}
 function draw(){
