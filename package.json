@@ -29,7 +29,10 @@
       "catalog.js",
       "nucleo-ia.js",
       "sdk.js",
-      "brand/**/*"
+      "brand/**/*",
+      "api-config.js",
+      "updater.js",
+      "hardware.js"
     ],
     "win": {
       "target": [

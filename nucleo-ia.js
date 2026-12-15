@@ -356,7 +356,7 @@ function createClient({root,execPath=process.execPath,launch=null}){
   }
   async function chat(selection,body,signal){const key=await ensure(signal);if(body.nucleo_options===true)await ensureFeatures(signal);return send('/chat',key,{selection,chat:body},signal);}
   async function embeddings(selection,body,signal){await ensureFeatures(signal);const key=await secret(root,false);return send('/embedding',key,{selection,chat:body},signal);}
-  async function unload(){const s=await status();if(!s.pid)return {stopped:false};if(s.features<FEATURES)return stopIfIdle();const key=await secret(root,false);return parse(await send('/unload',key,{},AbortSignal.timeout(12000)));}
+  async function unload(){const s=await status();if(!s.pid)return {stopped:false};if(!(s.features>=FEATURES))return stopIfIdle();const key=await secret(root,false);return parse(await send('/unload',key,{},AbortSignal.timeout(12000)));}
   async function stopIfIdle(){
     const key=await secret(root,false);if(!key||!await probe(key))return {stopped:false};
     const r=await parse(await send('/idle-stop',key,{},AbortSignal.timeout(12000)));if(!r.stopped)return r;

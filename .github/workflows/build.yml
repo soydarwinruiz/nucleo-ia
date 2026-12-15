@@ -1,7 +1,7 @@
 name: Validar y compilar Núcleo IA
 on:
   push:
-    branches: [main, 'desarrollo/administrador']
+    branches: [main, 'desarrollo/administrador', 'desarrollo/motor-universal']
   workflow_dispatch:
 permissions:
   contents: read
@@ -53,5 +53,5 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "La versión ya existe"; exit 0 }
           $assets = @(Get-ChildItem dist/*.exe | ForEach-Object { $_.FullName })
-          gh release create $tag --target $env:GITHUB_SHA --title "Núcleo IA $v - piloto" --notes "Identidad visual propia, iconos de Windows, interfaz universal y perfiles configurables. Conserva biblioteca y modelos existentes. Versión piloto sin firma de código." --prerelease @assets
+          gh release create $tag --target $env:GITHUB_SHA --title "Núcleo IA $v - piloto" --notes "API local, credenciales individuales, configuración de inferencia y sistema de actualizaciones automáticas. Conserva biblioteca y modelos existentes. Versión piloto sin firma de código." --prerelease @assets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

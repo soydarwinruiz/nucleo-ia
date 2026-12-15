@@ -1,8 +1,10 @@
 'use strict';
-const {app,BrowserWindow,dialog,ipcMain,shell,nativeImage}=require('electron');
+const {app,BrowserWindow,dialog,ipcMain,shell,nativeImage,clipboard}=require('electron');
 const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{execFile}=require('node:child_process'),{promisify}=require('node:util');
 const {Library,scanTree}=require('./library'),{MODELS,ENGINE,resolveModel}=require('./catalog'),{verifiedDownload,getJson,shaFile}=require('./downloads'),{createClient,sharedRoot}=require('./nucleo-ia');
 const run=promisify(execFile);
+const {ApiConfig,read,write}=require('./api-config'),{createUpdater}=require('./updater'),{detectHardware,recommendation}=require('./hardware');
+let apiConfig,updater,updateTimer,updateInstalling=false;
 let win,lib,core,job=null,changing=false,chat=null,detection=null,bootError='';
 const smoke=process.argv.includes('--smoke-test')&&process.env.NUCLEO_SMOKE_DIR;
 if(smoke){
@@ -25,7 +27,7 @@ async function state(){
  let free=null;try{const d=await fs.statfs(lib.data.downloadDir);free=d.bavail*d.bsize;}catch{}
  const models=await Promise.all(lib.data.models.map(async m=>{let available=false;try{const s=await fs.stat(m.file);available=s.isFile()&&s.size===m.size&&s.mtimeMs===m.mtime;}catch{}return {...m,available};}));
  let engineAvailable=false;try{const e=lib.data.engine,s=e&&await fs.stat(e.file);engineAvailable=!!(s&&s.isFile()&&s.size===e.size&&s.mtimeMs===e.mtime);}catch{}
- return {version:app.getVersion(),library:{...lib.data,models,engineAvailable},catalog:MODELS,status,hardware:{ram:Math.round(os.totalmem()/1024**3),freeRam:Math.round(os.freemem()/1024**3*10)/10,cpu:os.cpus()[0]?.model||'',cores:os.cpus().length,arch:os.arch(),disk:free},job:job&&{id:job.id},chat:!!chat};
+ return {version:app.getVersion(),library:{...lib.data,models,engineAvailable},catalog:MODELS,status,hardware:{...await detectHardware(),disk:free},api:{...apiConfig.info(),url:core.url},update:updater.info(),job:job&&{id:job.id},chat:!!chat};
 }
 function startJob(id,fn){
  if(job||changing)throw Error('Ya hay una descarga u operación en curso.');
@@ -37,6 +39,65 @@ function startJob(id,fn){
 }
 function register(){
  handler('state',state);
+ handler('runtime',options=>mutate(()=>lib.setRuntime(options)));
+ handler('recommendRuntime',async()=>recommendation(await detectHardware()));
+ handler('apiConfigure',(enabled,autoStart)=>mutate(async()=>{
+  if(enabled){
+   await core.ensureFeatures();
+   await apiConfig.configure(true,autoStart);
+  }else await apiConfig.configure(false,false);
+  if(process.platform==='win32'&&app.isPackaged&&!process.env.PORTABLE_EXECUTABLE_FILE)app.setLoginItemSettings({openAtLogin:apiConfig.info().autoStart,args:['--start-api']});
+  return apiConfig.info();
+ }));
+ handler('apiIssue',(name,profile,models,scopes)=>mutate(async()=>{
+  if(models.some(id=>!lib.data.models.some(m=>m.id===id)))throw Error('Modelo no registrado.');
+  return apiConfig.issue(name,profile,models,scopes);
+ }));
+ handler('apiRevoke',id=>mutate(()=>apiConfig.revoke(id)));
+ handler('copy',value=>{if(typeof value!=='string'||value.length>20000)throw Error('Texto demasiado largo.');clipboard.writeText(value);return true;});
+ handler('updateSettings',p=>updater.settings(p));
+ handler('updateCheck',()=>updater.check());
+ handler('updateDownload',()=>updater.download());
+ handler('updateCancel',()=>updater.cancel());
+ handler('updateInstall',async()=>{
+  if(!app.isPackaged||process.platform!=='win32')throw Error('Actualización disponible desde el ejecutable Windows.');
+  if(updateInstalling||job||changing||chat)throw Error('Finaliza primero las operaciones activas.');
+  const ready=await updater.verified(),s=await core.status();if(s.busy||s.queued||s.maintenance)throw Error('Hay solicitudes de IA activas. Intenta cuando termine.');
+  if(!await confirm('Instalar Núcleo IA '+ready.version,'Se conservarán la biblioteca, los modelos y las preferencias. El programa se cerrará para aplicar la actualización.'))return false;
+  updateInstalling=true;
+  try{
+   const q=await core.status();if(q.busy||q.queued||q.maintenance)throw Error('El motor volvió a ocuparse.');
+   if(q.pid){const r=await core.stopIfIdle();if(!r.stopped)throw Error('No se pudo liberar el proceso local.');}
+   const file=(await updater.verified()).path;
+   if(updater.info().portable){
+     // Portable updates are delivered automatically, but the new executable is saved beside the existing copy only on explicit install.
+     const original=process.env.PORTABLE_EXECUTABLE_FILE,dir=original?path.dirname(original):null;
+     if(!dir)throw Error('No se encontró la ubicación de la versión portable.');
+     const dest=path.join(dir,ready.file);
+     await fs.copyFile(file,dest,require('node:fs').constants.COPYFILE_EXCL);
+     if(await shaFile(dest)!==ready.sha){await fs.rm(dest,{force:true});throw Error('La copia no coincide con la actualización.');}
+     const msg=await shell.openPath(dest);if(msg)throw Error(msg);
+   }else{
+     // The verified NSIS installer remains interactive and preserves the profile directory.
+     const err=await shell.openPath(file);if(err)throw Error(err);
+   }
+   app.quit();return true;
+  }finally{updateInstalling=false;}
+ });
+ handler('modelConfigure',(id,kind)=>mutate(async()=>{
+   let projector=null;
+   if(kind==='vision'){projector=await pick('Seleccionar proyector GGUF correspondiente al modelo',['openFile'],[{name:'GGUF',extensions:['gguf']}]);if(!projector)return false;}
+   return lib.configureModel(id,kind,projector);
+ }));
+ handler('benchmark',async id=>{
+   if(chat)throw Error('Hay una generación en curso.');const ctl=new AbortController();chat=ctl;
+   try{const sel=await lib.selection('default',id);if(sel.mode==='embedding')throw Error('Selecciona un modelo generativo.');
+    const start=Date.now(),r=await core.chat(sel,{nucleo_options:true,temperature:0,max_tokens:128,stream:false,messages:[{role:'user',content:'Escribe una explicación breve de por qué el cielo es azul.'}]},AbortSignal.any([ctl.signal,AbortSignal.timeout(5*60000)]));
+    const d=await r.json();if(!r.ok)throw Error(d.error?.message||d.error||'La prueba no pudo completarse.');
+    const elapsed=Date.now()-start,tokens=d.usage?.completion_tokens||null;
+    return {elapsed,tokens,tokensPerSecond:tokens?tokens/(elapsed/1000):null,ramFree:os.freemem(),timings:d.timings||null};
+   }finally{chat=null;event('core:changed',{});}
+ });
  handler('discover',async()=>{detection=await lib.discover(app.getPath('appData'));return detection;});
  handler('adopt',async()=>mutate(async()=>{
   if(!detection)throw Error('Primero pulsa Detectar IA instalada.');
@@ -85,8 +146,8 @@ function register(){
   });
  });
  handler('pause',()=>{if(!job)return false;job.ctl.abort();return true;});
- handler('stop',()=>core.stopIfIdle());
- handler('connect',async()=>{await core.ensure();return core.status();});
+ handler('stop',()=>core.unload());
+ handler('connect',async()=>{await core.ensureFeatures();return core.status();});
  handler('openModelPage',async id=>{const m=MODELS.find(x=>x.id===id);if(!m)throw Error('Modelo no disponible.');await shell.openExternal('https://huggingface.co/'+m.repo);});
  handler('chat',async(id,messages)=>{
   if(chat)throw Error('Ya hay una conversación en curso.');
@@ -106,11 +167,19 @@ function register(){
 if(single){
  app.whenReady().then(async()=>{
   const root=sharedRoot(app.getPath('appData'));
-  try{lib=await new Library(root).load();core=createClient({root});}catch(e){bootError='No se pudo abrir la biblioteca: '+e.message;}
+  try{lib=await new Library(root).load();core=createClient({root});apiConfig=await new ApiConfig(root).load();
+   updater=createUpdater({root,current:app.getVersion(),portable:!!process.env.PORTABLE_EXECUTABLE_FILE,supported:app.isPackaged&&process.platform==='win32',notify:d=>event('core:update',d)});
+   await updater.load();
+  }catch(e){bootError='No se pudo abrir la biblioteca: '+e.message;}
   if(process.platform==='win32')app.setAppUserModelId('local.docentech.nucleoia');
   const icon=nativeImage.createFromPath(path.join(__dirname,'brand','icon.png'));
   register();win=new BrowserWindow({width:1200,height:820,minWidth:780,minHeight:610,show:!smoke,title:'Núcleo IA',icon,backgroundColor:'#111820',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
   win.setMenu(null);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());await win.loadFile('index.html');
+  if(!smoke&&!bootError){
+    if(apiConfig.info().enabled)core.ensureFeatures().catch(e=>event('core:message',{error:e.message}));
+    setTimeout(()=>updater.tick().catch(()=>{}),3000);
+    updateTimer=setInterval(()=>updater.tick().catch(()=>{}),6*60*60*1000);
+  }
   if(smoke){
    try{
     if(bootError)throw Error(bootError);if(icon.isEmpty()||icon.getSize().width!==512)throw Error('Icono de aplicación no válido.');
@@ -122,5 +191,5 @@ if(single){
   }
  }).catch(e=>{console.error(e);app.exit(1);});
  app.on('second-instance',()=>{if(win){if(win.isMinimized())win.restore();win.focus();}});
- app.on('window-all-closed',()=>app.quit());app.on('before-quit',()=>{job?.ctl.abort();chat?.abort();});
+ app.on('window-all-closed',()=>app.quit());app.on('before-quit',()=>{clearInterval(updateTimer);updater?.cancel();job?.ctl.abort();chat?.abort();});
 }
