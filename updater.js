@@ -19,12 +19,12 @@ function pickRelease(list,current,portable,pilot){
  return found.sort((a,b)=>newer(a.version,b.version)?-1:newer(b.version,a.version)?1:0)[0]||null;
 }
 function createUpdater({root,current,portable,supported,notify=()=>{},fetcher=fetch}){
- let prefs={automatic:true,download:true,pilot:parse(current)?.[0]===0},candidate=null,ready=null,working=false,ctl=null;
+ let prefs={automatic:true,download:true,pilot:parse(current)?.[0]===0,installOnExit:!portable},candidate=null,ready=null,working=false,ctl=null;
  let state={current,portable,supported,phase:'idle',progress:0,error:''};
  const info=()=>({...state,prefs:{...prefs}});
  function report(p){state={...state,...p};notify(info());return info();}
  async function load(){prefs={...prefs,...await read(root,'actualizaciones-v1.json',{})};return info();}
- async function settings(p){prefs={automatic:p.automatic===true,download:p.download===true,pilot:p.pilot===true};await write(root,'actualizaciones-v1.json',prefs);return info();}
+ async function settings(p){prefs={automatic:p.automatic===true,download:p.download===true,pilot:p.pilot===true,installOnExit:!portable&&p.installOnExit===true};await write(root,'actualizaciones-v1.json',prefs);return info();}
  async function check(){
   if(working||ready||!supported)return info();working=true;report({phase:'checking',error:''});
   try{

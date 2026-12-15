@@ -1,6 +1,6 @@
 'use strict';
 const {app,BrowserWindow,dialog,ipcMain,shell,nativeImage,clipboard}=require('electron');
-const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{execFile}=require('node:child_process'),{promisify}=require('node:util');
+const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),{execFile,spawn}=require('node:child_process'),{promisify}=require('node:util');
 const {Library,scanTree}=require('./library'),{MODELS,ENGINE,ENGINES,resolveModel,searchCatalog,inspectRepo,externalSpec}=require('./catalog'),{verifiedDownload,getJson,shaFile}=require('./downloads'),{createClient,sharedRoot}=require('./nucleo-ia');
 const run=promisify(execFile);
 const {ApiConfig,read,write}=require('./api-config'),{createUpdater}=require('./updater'),{detectHardware,recommendation}=require('./hardware');
@@ -299,5 +299,21 @@ if(single){
   }
  }).catch(e=>{console.error(e);app.exit(1);});
  app.on('second-instance',()=>{if(win){if(win.isMinimized())win.restore();win.focus();}});
- app.on('window-all-closed',()=>app.quit());app.on('before-quit',()=>{clearInterval(updateTimer);updater?.cancel();job?.ctl.abort();chat?.abort();mediaJob?.abort();});
+ let quittingAfterUpdate=false;
+ app.on('window-all-closed',()=>app.quit());
+ app.on('before-quit',e=>{
+  const u=updater?.info();
+  if(!quittingAfterUpdate&&!updateInstalling&&u?.phase==='ready'&&u.supported&&!u.portable&&u.prefs.automatic&&u.prefs.installOnExit&&!job&&!changing&&!chat&&!mediaJob){
+   e.preventDefault();quittingAfterUpdate=true;
+   (async()=>{
+    try{
+     const s=await core.status();if(s.busy||s.queued||s.maintenance)return;
+     const ready=await updater.verified();if(s.pid){const r=await core.stopIfIdle();if(!r.stopped)return;}
+     await new Promise((ok,bad)=>{const child=spawn(ready.path,['/S'],{detached:true,windowsHide:true,stdio:'ignore',shell:false});child.once('error',bad);child.once('spawn',()=>{child.unref();ok();});});
+    }catch(err){console.error('Actualización al cerrar:',String(err.message||err).slice(0,300));}
+    finally{app.quit();}
+   })();return;
+  }
+  clearInterval(updateTimer);updater?.cancel();job?.ctl.abort();chat?.abort();mediaJob?.abort();
+ });
 }
