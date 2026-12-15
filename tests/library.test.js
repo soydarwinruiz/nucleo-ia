@@ -1,6 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {Library,modelFile}=require('../library'),{resolveModel}=require('../catalog'),{verifiedDownload,allowed}=require('../downloads');
-async function fixture(t){const dir=await fs.mkdtemp(path.join(os.tmpdir(),'nucleo-library-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));return dir;}
+async function fixture(t){const dir=await fs.mkdtemp(path.join(os.tmpdir(),'nucleo-library-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));return await fs.realpath(dir);}
 test('registro sin copiar, perfiles, detección y retirada no destructiva',async t=>{
  const dir=await fixture(t),appData=path.join(dir,'app'),old=path.join(appData,'Planeador Docente','ia-local');await fs.mkdir(old,{recursive:true});
  const file=path.join(old,'local.gguf'),exe=path.join(old,process.platform==='win32'?'llama-server.exe':'llama-server');
