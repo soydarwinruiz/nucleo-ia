@@ -2,6 +2,7 @@
 const fs=require('node:fs'),fsp=fs.promises,path=require('node:path'),crypto=require('node:crypto');
 const {MODELS}=require('./catalog');
 const {verifySelection,runtimeOptions}=require('./nucleo-ia');
+const {shaFile}=require('./downloads');
 const ID=/^[a-zA-Z0-9_-]{1,80}$/;
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
 const canonical=s=>process.platform==='win32'?s.toLowerCase():s;
@@ -85,6 +86,42 @@ class Library{
     p={file,size:st.size,mtime:st.mtimeMs};
   }
   m.kind=kind;m.projector=p;await this.save();return m;
+ }
+ async repair(id,file){
+   const m=this.data.models.find(x=>x.id===id);if(!m)throw Error('Modelo no registrado.');
+   const v=await modelFile(file);if(v.size!==m.size)throw Error('El tamaño del archivo no coincide.');
+   if(this.data.models.some(x=>x.id!==id&&canonical(x.file)===canonical(v.file)))throw Error('Ese archivo ya tiene otra referencia.');
+   if(m.sha&&await shaFile(v.file)!==m.sha)throw Error('La huella del modelo no coincide.');
+   if(canonical(v.file)!==canonical(m.file))m.managed=false;Object.assign(m,v);await this.save();return m;
+ }
+ async migrate(id,dir,signal,progress){
+   const m=this.data.models.find(x=>x.id===id);if(!m)throw Error('Modelo no registrado.');
+   const source=await modelFile(m.file);if(source.size!==m.size||source.mtime!==m.mtime)throw Error('El modelo cambió; repara la referencia.');
+   const target=await fsp.realpath(dir),stat=await fsp.statfs(target);if(stat.bavail*stat.bsize<source.size+32*1024**2)throw Error('Espacio insuficiente.');
+   const sha=await shaFile(source.file,signal,n=>progress({phase:'Verificando original',done:n,total:source.size}));if(m.sha&&m.sha!==sha)throw Error('La huella del original cambió.');
+   const dest=path.join(target,sha.slice(0,16)+'-'+path.basename(source.file).replace(/^[a-f0-9]{16}-/,''));
+   if(canonical(source.file)===canonical(dest))return m;
+   let created=false;
+   try{
+    try{const existing=await fsp.lstat(dest);if(!existing.isFile()||existing.isSymbolicLink()||existing.size!==source.size)throw Error('Ya existe un archivo distinto en el destino.');}
+    catch(e){if(e.code!=='ENOENT')throw e;
+      const partial=dest+'.migration-'+crypto.randomUUID();let n=0;
+      const {Transform}=require('node:stream'),{pipeline}=require('node:stream/promises');
+      try{await pipeline(fs.createReadStream(source.file),new Transform({transform(c,_e,cb){n+=c.length;progress({phase:'Copiando modelo',done:n,total:source.size});cb(null,c);}}),fs.createWriteStream(partial,{flags:'wx',mode:0o600}),{signal});signal.throwIfAborted();
+        if(await shaFile(partial,signal)!==sha)throw Error('La copia no coincide.');
+        await fsp.link(partial,dest);created=true;
+      }finally{await fsp.rm(partial,{force:true});}
+    }
+    if(await shaFile(dest,signal,n=>progress({phase:'Verificando destino',done:n,total:source.size}))!==sha)throw Error('La copia no coincide.');
+    signal.throwIfAborted();const v=await modelFile(dest);Object.assign(m,v,{sha,managed:created||m.managed&&canonical(source.file)===canonical(dest)});await this.save();return m;
+   }catch(e){if(created)await fsp.rm(dest,{force:true}).catch(()=>{});throw e;}
+ }
+ async duplicates(signal,progress){
+   const rows=[],sizes=new Map();for(const m of this.data.models){const list=sizes.get(m.size)||[];list.push(m);sizes.set(m.size,list);}
+   for(const group of sizes.values())if(group.length>1){const hashes=new Map();
+     for(const m of group){signal.throwIfAborted();const v=await modelFile(m.file);if(v.size!==m.size)continue;const sha=await shaFile(m.file,signal,n=>progress({phase:'Comprobando '+m.name,done:n,total:m.size}));const l=hashes.get(sha)||[];l.push({id:m.id,name:m.name,file:m.file});hashes.set(sha,l);}
+     for(const [sha,items] of hashes)if(items.length>1)rows.push({sha,items});
+   }return rows;
  }
  async remove(id){const m=this.data.models.find(m=>m.id===id);if(!m)return false;
   this.data.models=this.data.models.filter(x=>x.id!==id);for(const [k,v] of Object.entries(this.data.profiles))if(v===id)this.data.profiles[k]='';

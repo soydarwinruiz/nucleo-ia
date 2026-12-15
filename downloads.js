@@ -2,7 +2,7 @@
 const fs=require('node:fs'),fsp=fs.promises,path=require('node:path'),crypto=require('node:crypto');
 const {Readable,Transform}=require('node:stream');const {pipeline}=require('node:stream/promises');
 function allowed(u){
- const x=new URL(u);return x.protocol==='https:'&&!x.username&&!x.password&&(!x.port||x.port==='443')&&(['huggingface.co','hf.co','github.com','release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com','cas-bridge.xethub.hf.co'].includes(x.hostname)||x.hostname.endsWith('.huggingface.co')||x.hostname.endsWith('.hf.co'));
+ const x=new URL(u);return x.protocol==='https:'&&!x.username&&!x.password&&(!x.port||x.port==='443')&&((['huggingface.co','hf.co','github.com','release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com','cas-bridge.xethub.hf.co'].includes(x.hostname)||x.hostname==='api.github.com'&&/^\/repos\/soydarwinruiz\/nucleo-ia\/releases\/assets\/\d+$/.test(x.pathname))||x.hostname.endsWith('.huggingface.co')||x.hostname.endsWith('.hf.co'));
 }
 async function request(url,{headers={},signal,fetcher=fetch}={}){
  for(let i=0;i<8;i++){

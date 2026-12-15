@@ -40,7 +40,12 @@ function createUpdater({root,current,portable,supported,notify=()=>{},fetcher=fe
   report({phase:'downloading',progress:0,error:''});
   try{
    // Use the same verified and resumable downloader as model files.
-   const file=await verifiedDownload(a,path.join(root,'actualizaciones'),{signal,fetcher,progress:d=>report({progress:Math.floor(100*d.done/d.total),phase:d.phase==='Verificando SHA-256'?'verifying':'downloading'})});
+   const dir=path.join(root,'actualizaciones'),progress=d=>report({progress:Math.floor(100*d.done/d.total),phase:d.phase==='Verificando SHA-256'?'verifying':'downloading'});
+   let file;
+   try{file=await verifiedDownload(a,dir,{signal,fetcher,progress});}
+   catch(e){signal.throwIfAborted();if(!Number.isSafeInteger(a.assetId)||a.assetId<1)throw e;
+     file=await verifiedDownload({...a,url:'https://api.github.com/repos/'+REPO+'/releases/assets/'+a.assetId},dir,{signal,progress,fetcher:(url,opt)=>fetcher(url,{...opt,headers:{...opt.headers,Accept:'application/octet-stream','User-Agent':'NucleoIA-Updater'}})});
+   }
    ready={...a,path:file};return report({phase:'ready',progress:100});
   }catch(e){return report({phase:ctl.signal.aborted?'available':'error',error:ctl.signal.aborted?'Descarga pausada.':String(e.message||e).replace(/https?:\/\/\S+/g,'[URL]').slice(0,350)});}
   finally{ctl=null;working=false;}

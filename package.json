@@ -34,7 +34,8 @@
       "updater.js",
       "hardware.js",
       "knowledge.js",
-      "audio.js"
+      "audio.js",
+      "chat-stream.js"
     ],
     "win": {
       "target": [
