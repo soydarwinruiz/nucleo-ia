@@ -2,7 +2,7 @@
 const os=require('node:os'),{execFile}=require('node:child_process'),{promisify}=require('node:util');const run=promisify(execFile);
 let cache=null;
 async function detectHardware(){
- if(cache&&Date.now()-cache.at<60000)return cache.value;
+ if(cache&&Date.now()-cache.at<60000)return {...cache.value,freeRam:Math.round(os.freemem()/1024**3*10)/10};
  const value={ram:Math.round(os.totalmem()/1024**3),freeRam:Math.round(os.freemem()/1024**3*10)/10,cpu:os.cpus()[0]?.model||'',cores:os.cpus().length,arch:os.arch(),gpu:[]};
  if(process.platform==='win32'){
   try{const r=await run('powershell.exe',['-NoProfile','-NonInteractive','-Command','Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,DriverVersion | ConvertTo-Json -Compress'],{timeout:8000,windowsHide:true,maxBuffer:128*1024});const d=JSON.parse(r.stdout);value.gpu=(Array.isArray(d)?d:[d]).filter(x=>x?.Name).map(x=>({name:String(x.Name),vram:Number(x.AdapterRAM)||null,driver:String(x.DriverVersion||''),estimated:true}));}catch{}

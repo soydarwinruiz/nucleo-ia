@@ -29,7 +29,7 @@ async function state(){
  let free=null;try{const d=await fs.statfs(lib.data.downloadDir);free=d.bavail*d.bsize;}catch{}
  const models=await Promise.all(lib.data.models.map(async m=>{let available=false;try{const s=await fs.stat(m.file);available=s.isFile()&&s.size===m.size&&s.mtimeMs===m.mtime;}catch{}return {...m,available};}));
  let engineAvailable=false;try{const e=lib.data.engine,s=e&&await fs.stat(e.file);engineAvailable=!!(s&&s.isFile()&&s.size===e.size&&s.mtimeMs===e.mtime);}catch{}
- return {version:app.getVersion(),library:{...lib.data,models,engineAvailable},catalog:MODELS,status,hardware:{...await detectHardware(),disk:free},api:{...apiConfig.info(),url:core.url},update:updater.info(),engines:ENGINES.map(({assets,...e})=>({...e,size:assets.reduce((n,a)=>n+a.size,0)})),documents:knowledge.info(),audio:audio.info(),chatHistoryEnabled:chatPrefs.save,mediaBusy:!!mediaJob,job:job&&{id:job.id},chat:!!chat};
+ return {version:app.getVersion(),library:{...lib.data,models,engineAvailable,recovered:!!lib.recovered},catalog:MODELS,status,hardware:{...await detectHardware(),disk:free},api:{...apiConfig.info(),url:core.url},update:updater.info(),engines:ENGINES.map(({assets,...e})=>({...e,size:assets.reduce((n,a)=>n+a.size,0)})),documents:knowledge.info(),audio:audio.info(),chatHistoryEnabled:chatPrefs.save,mediaBusy:!!mediaJob,job:job&&{id:job.id},chat:!!chat};
 }
 function startJob(id,fn){
  if(job||changing)throw Error('Ya hay una descarga u operación en curso.');
@@ -57,7 +57,7 @@ function register(){
  }));
  handler('apiRevoke',id=>mutate(()=>apiConfig.revoke(id)));
  handler('copy',value=>{if(typeof value!=='string'||value.length>20000)throw Error('Texto demasiado largo.');clipboard.writeText(value);return true;});
- handler('updateSettings',p=>updater.settings(p));
+ handler('updateSettings',async p=>{const r=await updater.settings(p);if(r.prefs.automatic)updater.tick().catch(()=>{});return r;});
  handler('updateCheck',()=>updater.check());
  handler('updateDownload',()=>updater.download());
  handler('updateCancel',()=>updater.cancel());
@@ -105,6 +105,7 @@ function register(){
   const d=await dialog.showSaveDialog(win,{title:'Exportar referencias de biblioteca',defaultPath:'biblioteca-nucleo.json',filters:[{name:'JSON',extensions:['json']}]});if(d.canceled||!d.filePath)return false;
   await fs.writeFile(d.filePath,JSON.stringify(lib.data,null,2),{flag:'wx',mode:0o600});return true;
  });
+ handler('modelRuntime',(id,pooling)=>mutate(async()=>{const m=lib.data.models.find(x=>x.id===id);if(!m||!['auto','mean','last','cls'].includes(pooling))throw Error('Pooling no válido.');m.runtime={...(m.runtime||{}),pooling};await lib.save();return m;}));
  handler('modelConfigure',(id,kind)=>mutate(async()=>{
    let projector=null;
    if(kind==='vision'){projector=await pick('Seleccionar proyector GGUF correspondiente al modelo',['openFile'],[{name:'GGUF',extensions:['gguf']}]);if(!projector)return false;}
@@ -186,16 +187,17 @@ function register(){
    try{return await audio.synthesize(text,r.filePath,ctl.signal);}finally{mediaJob=null;event('core:changed',{});}
  });
  handler('cancelAudio',()=>{mediaJob?.abort();return true;});
+ handler('audioSources',async()=>{await shell.openExternal('https://github.com/ggml-org/whisper.cpp');await shell.openExternal('https://github.com/OHF-Voice/piper1-gpl');return true;});
  handler('download',async id=>{
   const known=MODELS.find(m=>m.id===id);if(!known)throw Error('Modelo no disponible.');
   if(!await confirm('Descargar '+known.name,known.repo+'\nLicencia: '+known.license+'\nQ4_K_M. '+(known.known?'':'Compatibilidad pendiente de prueba. Solo texto por ahora. ')+'Sin suscripción.'))return false;
   return startJob(id,async(signal,progress)=>{
    const spec=await resolveModel(id,getJson);
    for(const m of lib.data.models.filter(x=>x.catalogId===id||path.basename(x.file).toLowerCase()===spec.file.toLowerCase())){
-    if(m.size===spec.size){try{if(await shaFile(m.file,signal,n=>progress({phase:'Comprobando copia existente',done:n,total:spec.size}))===spec.sha)return lib.addModel(m.file,{...m,sha:spec.sha,catalogId:id});}catch(e){signal.throwIfAborted();}}
+    if(m.size===spec.size){try{if(await shaFile(m.file,signal,n=>progress({phase:'Comprobando copia existente',done:n,total:spec.size}))===spec.sha)return lib.addModel(m.file,{...m,sha:spec.sha,catalogId:id,kind:spec.kind||m.kind||'chat'});}catch(e){signal.throwIfAborted();}}
    }
    const dest=await verifiedDownload(spec,lib.data.downloadDir,{signal,progress});
-   return lib.addModel(dest,{name:spec.name,origin:spec.repo,catalogId:id,sha:spec.sha,managed:true});
+   return lib.addModel(dest,{name:spec.name,origin:spec.repo,catalogId:id,sha:spec.sha,managed:true,kind:spec.kind||'chat'});
   });
  });
  handler('engineDownload',async(id='cpu')=>{

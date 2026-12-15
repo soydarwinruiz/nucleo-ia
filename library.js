@@ -30,16 +30,32 @@ class Library{
    const d=JSON.parse(await fsp.readFile(this.file,'utf8'));if(d.version!==1||!Array.isArray(d.models)||!d.profiles||typeof d.downloadDir!=='string')throw Error('Formato de biblioteca no compatible.');this.data=d;this.data.runtime=runtimeOptions(d.runtime);
    // Normalize labels from earlier versions, without changing stored file paths.
    for(const m of this.data.models)if(typeof m.origin==='string'&&m.origin.startsWith('Instalación existente de '))m.origin='Instalación local existente';
-  }catch(e){if(e.code!=='ENOENT')throw e;}
+  }catch(e){if(e.code!=='ENOENT'){
+    // Keep the corrupt original for diagnosis; recover the last valid metadata snapshot only.
+    const backup=this.file+'.bak';let d;
+    try{const st=await fsp.lstat(backup);if(!st.isFile()||st.isSymbolicLink()||st.size>2*1024**2)throw Error('Respaldo inválido.');d=JSON.parse(await fsp.readFile(backup,'utf8'));if(d.version!==1||!Array.isArray(d.models)||!d.profiles||typeof d.downloadDir!=='string')throw Error('Respaldo incompatible.');}catch{throw e;}
+    const original=this.file+'.corrupt-'+Date.now();await fsp.rename(this.file,original);
+    const tmp=this.file+'.'+crypto.randomUUID()+'.tmp';try{await fsp.writeFile(tmp,JSON.stringify(d,null,2),{flag:'wx',mode:0o600});await fsp.rename(tmp,this.file);}catch(err){await fsp.rename(original,this.file).catch(()=>{});throw err;}finally{await fsp.rm(tmp,{force:true});}
+    this.data=d;this.data.runtime=runtimeOptions(d.runtime);this.recovered=true;
+  }}
   if(this.data.downloadDir===path.join(this.root,'modelos'))await fsp.mkdir(this.data.downloadDir,{recursive:true});
   return this;
  }
  async save(){
-  const tmp=this.file+'.'+crypto.randomUUID()+'.tmp';try{await fsp.writeFile(tmp,JSON.stringify(this.data,null,2),{flag:'wx',mode:0o600});await fsp.rename(tmp,this.file);}finally{await fsp.rm(tmp,{force:true});}
+  const tmp=this.file+'.'+crypto.randomUUID()+'.tmp',backup=this.file+'.bak',btmp=backup+'.'+crypto.randomUUID()+'.tmp';
+  const data=JSON.stringify(this.data,null,2);if(Buffer.byteLength(data)>2*1024**2)throw Error('La biblioteca excede el límite de metadatos.');
+  try{
+    await fsp.writeFile(tmp,data,{flag:'wx',mode:0o600});
+    try{const st=await fsp.lstat(this.file);if(!st.isFile()||st.isSymbolicLink()||st.size>2*1024**2)throw Error('La biblioteca anterior no es válida.');const old=await fsp.readFile(this.file,'utf8');const parsed=JSON.parse(old);if(parsed.version!==1||!Array.isArray(parsed.models))throw Error('La biblioteca anterior no es válida.');await fsp.writeFile(btmp,old,{flag:'wx',mode:0o600});await fsp.rename(btmp,backup);}catch(e){if(e.code!=='ENOENT')throw e;}
+    await fsp.rename(tmp,this.file);
+  }finally{await fsp.rm(tmp,{force:true});await fsp.rm(btmp,{force:true});}
  }
  async addModel(file,metadata={}){
-  const v=await modelFile(file),id='m-'+hash(canonical(v.file)).slice(0,24);
-  const prior=this.data.models.find(m=>m.id===id);
+  const v=await modelFile(file);
+  const prior=this.data.models.find(m=>canonical(m.file)===canonical(v.file));
+  let id=prior?.id||'m-'+hash(canonical(v.file)).slice(0,24);
+  if(!prior&&this.data.models.some(m=>m.id===id))id='m-'+hash(canonical(v.file)+':'+crypto.randomUUID()).slice(0,24);
+  if(prior?.sha&&(prior.size!==v.size||prior.mtime!==v.mtime)&&await shaFile(v.file)!==prior.sha)throw Error('El archivo registrado fue alterado. Importa el nuevo archivo en otra ruta.');
   const known=MODELS.find(m=>m.file.toLowerCase()===path.basename(v.file).toLowerCase()&&m.size===v.size);
   const model={...v,id,name:metadata.name||known?.name||prior?.name||path.basename(v.file),origin:metadata.origin||prior?.origin||'Referencia local',catalogId:metadata.catalogId||known?.id||prior?.catalogId||'',sha:metadata.sha||prior?.sha||'',kind:metadata.kind||prior?.kind||'chat',projector:prior?.projector||null,runtime:prior?.runtime||null,managed:metadata.managed===true||prior?.managed===true};
   if(prior)Object.assign(prior,model);else this.data.models.push(model);
@@ -101,6 +117,7 @@ class Library{
    const sha=await shaFile(source.file,signal,n=>progress({phase:'Verificando original',done:n,total:source.size}));if(m.sha&&m.sha!==sha)throw Error('La huella del original cambió.');
    const dest=path.join(target,sha.slice(0,16)+'-'+path.basename(source.file).replace(/^[a-f0-9]{16}-/,''));
    if(canonical(source.file)===canonical(dest))return m;
+   if(this.data.models.some(x=>x.id!==id&&canonical(x.file)===canonical(dest)))throw Error('La ruta de destino ya está registrada en la biblioteca.');
    let created=false;
    try{
     try{const existing=await fsp.lstat(dest);if(!existing.isFile()||existing.isSymbolicLink()||existing.size!==source.size)throw Error('Ya existe un archivo distinto en el destino.');}
@@ -109,11 +126,16 @@ class Library{
       const {Transform}=require('node:stream'),{pipeline}=require('node:stream/promises');
       try{await pipeline(fs.createReadStream(source.file),new Transform({transform(c,_e,cb){n+=c.length;progress({phase:'Copiando modelo',done:n,total:source.size});cb(null,c);}}),fs.createWriteStream(partial,{flags:'wx',mode:0o600}),{signal});signal.throwIfAborted();
         if(await shaFile(partial,signal)!==sha)throw Error('La copia no coincide.');
-        await fsp.link(partial,dest);created=true;
+        try{await fsp.link(partial,dest);}
+        catch(e){if(!['EPERM','ENOTSUP','EOPNOTSUPP','EXDEV'].includes(e.code))throw e;
+          try{await fsp.lstat(dest);throw Error('El destino ya existe.');}catch(x){if(x.code!=='ENOENT')throw x;}
+          await fsp.rename(partial,dest);
+        }created=true;
       }finally{await fsp.rm(partial,{force:true});}
     }
     if(await shaFile(dest,signal,n=>progress({phase:'Verificando destino',done:n,total:source.size}))!==sha)throw Error('La copia no coincide.');
-    signal.throwIfAborted();const v=await modelFile(dest);Object.assign(m,v,{sha,managed:created||m.managed&&canonical(source.file)===canonical(dest)});await this.save();return m;
+    signal.throwIfAborted();const v=await modelFile(dest);const previous={...m};Object.assign(m,v,{sha,managed:created});
+    try{await this.save();return m;}catch(e){Object.assign(m,previous);throw e;}
    }catch(e){if(created)await fsp.rm(dest,{force:true}).catch(()=>{});throw e;}
  }
  async duplicates(signal,progress){

@@ -3,3 +3,5 @@ dist/
 *.gguf
 *.partial
 *.zip
+
+ia-test-cache/

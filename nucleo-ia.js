@@ -54,7 +54,7 @@ async function verifySelection(sel){
 function bounded(v,min,max,fallback,integer=false){return typeof v==='number'&&Number.isFinite(v)&&(!integer||Number.isInteger(v))?Math.max(min,Math.min(max,v)):fallback;}
 function runtimeOptions(o={}){
   o=o&&typeof o==='object'?o:{};
-  return {context:bounded(o.context,2048,65536,8192,true),threads:bounded(o.threads,0,128,0,true),gpuLayers:bounded(o.gpuLayers,-1,999,-1,true),reasoning:o.reasoning===true};
+  return {context:bounded(o.context,2048,65536,8192,true),threads:bounded(o.threads,0,128,0,true),gpuLayers:bounded(o.gpuLayers,-1,999,-1,true),reasoning:o.reasoning===true,pooling:['mean','last','cls'].includes(o.pooling)?o.pooling:'auto'};
 }
 function normalizeContent(value,vision){
   if(typeof value==='string'&&value.length<=200000)return value;
@@ -169,7 +169,7 @@ function createEngineManager(root,{spawnImpl=spawn,fetchImpl=fetch,portImpl=free
     const opt=sel.options||runtimeOptions(),args=['-m',sel.model,'--host',HOST,'--port',String(port),'-c',String(opt.context),'--parallel','1','--jinja','--api-key',token];
     if(!opt.reasoning)args.push('--reasoning-budget','0');
     if(opt.threads)args.push('-t',String(opt.threads));if(opt.gpuLayers>=0)args.push('-ngl',String(opt.gpuLayers));
-    if(sel.mode==='embedding')args.push('--embedding');
+    if(sel.mode==='embedding'){args.push('--embedding');if(opt.pooling!=='auto')args.push('--pooling',opt.pooling);}
     if(sel.projector&&sel.mode!=='embedding')args.push('--mmproj',sel.projector);
     try{child=spawnImpl(sel.engine,args,{cwd:path.dirname(sel.engine),windowsHide:true,shell:false,stdio:['ignore','ignore','pipe'],env});}
     catch(e){fs.rmSync(path.join(root,'motor-v1.json'),{force:true});throw e;}

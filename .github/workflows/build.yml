@@ -37,6 +37,14 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Probar núcleo empaquetado
         run: node tests/packaged.js "dist/win-unpacked/Nucleo IA.exe"
+      - name: Caché de motores y pesos de prueba
+        uses: actions/cache@v4
+        with:
+          path: ia-test-cache
+          key: nucleo-real-cpu-b12815-qwen06-minilm-v1
+      - name: Inferencia real CPU y API desde el ejecutable
+        run: node tests/real-inference.js "dist/win-unpacked/Nucleo IA.exe"
+        timeout-minutes: 22
       - uses: actions/upload-artifact@v4
         with:
           name: NucleoIA-Windows
@@ -53,5 +61,5 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { Write-Host "La versión ya existe"; exit 0 }
           $assets = @(Get-ChildItem dist/*.exe | ForEach-Object { $_.FullName })
-          gh release create $tag --target $env:GITHUB_SHA --title "Núcleo IA $v - piloto" --notes "API local, credenciales individuales, configuración de inferencia y sistema de actualizaciones automáticas. Conserva biblioteca y modelos existentes. Versión piloto sin firma de código." --prerelease @assets
+          gh release create $tag --target $env:GITHUB_SHA --title "Núcleo IA $v - piloto" --notes "Candidata avanzada: API, catálogo, GPU, chat streaming, documentos, voz y actualizador automático. Los componentes opcionales requieren validación en hardware y modelos compatibles. Conserva datos. Ejecutables sin firma de código." --prerelease @assets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
